@@ -1,0 +1,136 @@
+---
+title: "Untitled"
+author: "Ruwayda"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(openxlsx)
+ mydata<- read.xlsx("C:\\R\\Rob\\Ruwayda\\Copy of NomisB_e-Car_Data_.xlsx",sheet = 1,startRow = 2)
+ mydata<-mydata[,1:12] ## Keep only the relevant variables
+mydata$Outcome<-as.numeric(mydata$Outcome)
+```
+
+### Clean the data
+```{r}
+summary(mydata)
+```
+
+We see that the data has been preemptively cleaned,  it has no missing values and no observations with incorrect coding (for example, having characters in numeric variables or similar errors). We can see that Previous Rate is empty for all observations,and this is expected since and car types are all "U" which stands for Used. 
+Outcome is correctly coded into 1 for accepted and 0 for lost sale, therefore the logistic regression is suitable to predict this variable. Furthermore, 35.32 percent of all observations are successful transactions, so the data set does not suffer from extreme inbalancing due to too few observations being successful tansactions.
+
+
+
+### Build the model
+
+
+Our business recommendations will be based on selecting the optimal Rate (in percentage) so as to maximize profits for the firm. To do so, we will implement a multivariate  logistic regression model, which will allow us to analyze the impact of different variables on the likelihood of customers taking a deal. We will then use the estimated demand function as to set the optimal loan rates that maximizes profits.  The multivariate logistic model will allow us to provide an loan rate tailored to different client segments. 
+
+In order to select the optimal model, we will run several logistic regressions and look at which of their coefficients are significant. 
+
+```{r}
+logistic1<-glm(Outcome~Rate +Competition.Rate+log(Amount)+factor(Tier),data=mydata,family="binomial")
+summary(logistic1)
+```
+
+From the first model  we can see that rates provided by the competition only play a small role (as seen by the p-value) in predicting outcomes, so we will drop this variable. We see that FICO tier is significant, and therefore it is likely that an optimal pricing policy will depend on the client's tier. 
+
+```{r}
+logistic2<-glm(Outcome~Rate +log(Amount)+factor(Tier),data=mydata,family="binomial")
+summary(logistic2)
+
+```
+
+According to this model, the probability of accepting a loan is given by:
+
+$$P_{Accept}(Rate,Amount,Tier) = \frac{exp(44.4+K_{Fico}-1.47Rate-3.81log(Amount))}{1+exp(44.4+K_{Fico}-1.47Rate-3.81log(Amount))} $$
+
+
+The model coefficients are coherent with what the theory predicts, i.e. that rising rates will decrease demand, and that clients from higher tears are significantly more likely to take loans for the same rate. Moreover, we can see that acceptance rates decrease with the amount, therefore it is likely that the optimal pricing policy will depend not only on the client's tier but also on the loan asked. 
+
+
+### Model Diagnostics
+
+In order to assert the accuracy of our model, we will calculate the accuracy of our model:
+
+```{r}
+library(ModelMetrics)
+predictions<- ifelse(predict(logistic2,type="response")<=0.5,0,1) 
+confusionMatrix(mydata$Outcome,predictions)
+(883+347)/1540 # Accuracy
+``` 
+
+We see that our model has a 80 percent accuracy, therefore it is quite good in predicting the outcomes in the data. This allows us to move on to the next step which is calculating the optimal loan rates. 
+
+### Predict acceptance probabilities
+
+In order to plot the predicted probability of acceptance for a given loan rate, we need to fix a reference amount because logistic regression is not linear and thus the predicted probabilities for a given point depends on all of the variables included in the model. For simplicity, I will set the reference amount as the mean amount of all loans wich is 21,737 dollars. I will plot the acceptance probabilities of a loan of size 21,737 dollars for a wide range of rates for clients with different FICO tiers. 
+
+```{r}
+library(plotly)
+xsequence<- seq(from=1,to=10,length.out=1000)
+tier1<-  predict(logistic2,newdata= data.frame(Rate=xsequence,Amount=21737,Tier=1),type="response")
+tier2<- predict(logistic2,data.frame(Rate=xsequence,Amount=21737,Tier=2),type="response")
+tier3<-predict(logistic2, data.frame(Rate=xsequence,Amount=21737,Tier=3),type="response")
+tier4<-predict(logistic2, data.frame(Rate=xsequence,Amount=21737,Tier=4),type="response")
+
+
+myplot<-plot_ly(x=xsequence,y=tier1,name="Tier 1",type="scatter",mode="lines")%>%
+  add_trace(x=xsequence,y=tier2,name="Tier 2",type="scatter")%>%
+add_trace(x=xsequence,y=tier3,name="Tier 3",type="scatter")%>%
+
+  
+  layout(yaxis=list(rante=c(0,1.2),title="Probability"),xaxis=list(title="Loan rate in percentage"))
+
+myplot
+```
+
+Here, we see the accpetance probabilities for different clients depending on their FICO tier. We can see that customers from tier 3 are a lot more likely to accept high rate loans than lower fico clients. This suggest that optimal pricing policies depend on the client FICO tier, so it is profitable to offer higher rates to clients with a high FICO tier. This should be done with caution, however, because our model does not take into account the client default rates which is naturally small for clients in high FICO tiers. 
+
+
+## Pricing Scheme
+
+For the sake of simplicity, I will provide a pricing scheme that does not depend on the amount, but only on the client FICO tier.  
+
+```{r}
+profitstier1<- tier1*xsequence
+profitstier2<- tier2*xsequence
+profitstier3<- tier3*xsequence
+profitstier4<- tier4*xsequence
+
+optimalpricingscheme<- c(
+  Tier1= xsequence[which(profitstier1==max(profitstier1))],
+   Tier2= xsequence[which(profitstier2==max(profitstier2))],
+   Tier3= xsequence[which(profitstier3==max(profitstier3))],
+   Tier4= xsequence[which(profitstier4==max(profitstier4))])
+
+optimalpricingscheme
+```
+
+As stated earlier, we see a stark increase in optimal rates as a function of the person's tier. This is because people with a high FICO tier are likely to accept high rates. 
+
+### Evaluating the Pricing Scheme
+
+I will now estiamte how much would the company have made in revenues should the optimal pricing scheme been followed. To do so, I will tke the original data set, apply this scheme, predict the new probabilities of acceptance and  
+```{r}
+newdata<-mydata
+newdata[newdata$Tier==1,]$Rate<-optimalpricingscheme[1]
+newdata[newdata$Tier==2,]$Rate<-optimalpricingscheme[2]
+newdata[newdata$Tier==3,]$Rate<-optimalpricingscheme[3]
+newdata[newdata$Tier==4,]$Rate<-optimalpricingscheme[4]
+
+newpredictions<-predict(logistic2,newdata=newdata,type="response")
+oldpredictions<-predict(logistic2,type="response")
+
+Newexpectedprofits<- sum(newdata$Amount*((newdata$Rate -newdata$Cost.of.Funds)/100)*newpredictions)
+Oldexpectedprofits<- sum(mydata$Amount*((mydata$Rate-mydata$Cost.of.Funds)/100)*oldpredictions)
+
+
+Newexpectedprofits
+Oldexpectedprofits
+```
+
+We see that implementing this policy can increase total revenus significantly, up to a 60% percent. This is probably an optimistic forecast because we are not taking into account how will the competitors react or the risk premium associated to clients with low FICO score, but it still showcases that there is room for improvement in the loan rating policy
